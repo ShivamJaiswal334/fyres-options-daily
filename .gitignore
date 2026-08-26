@@ -1,0 +1,23 @@
+# Environment / credentials
+.env
+.env.*
+
+# Fyers authentication tokens
+fyres_access_token.json
+*.token
+*.tokens
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtual environment
+venv/
+.venv/
+
+# Generated data
+*.pq
+*.parquet
+
+# OS
+.DS_Store
