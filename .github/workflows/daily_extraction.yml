@@ -1,0 +1,54 @@
+name: Fyers Data Extraction
+
+on:
+  workflow_dispatch:
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run Fyers Login
+        env:
+          FY_ID: ${{ secrets.FY_ID }}
+          APP_ID_TYPE: ${{ secrets.APP_ID_TYPE }}
+          PIN: ${{ secrets.PIN }}
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_TYPE: ${{ secrets.APP_TYPE }}
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          REDIRECT_URI: ${{ secrets.REDIRECT_URI }}
+          TOTP_SECRET: ${{ secrets.TOTP_SECRET }}
+          TOKEN_FILE: ${{ secrets.TOKEN_FILE }}
+        run: python login.py
+
+      - name: Run Data Collector
+        env:
+          FY_ID: ${{ secrets.FY_ID }}
+          APP_ID_TYPE: ${{ secrets.APP_ID_TYPE }}
+          PIN: ${{ secrets.PIN }}
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_TYPE: ${{ secrets.APP_TYPE }}
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          REDIRECT_URI: ${{ secrets.REDIRECT_URI }}
+          TOTP_SECRET: ${{ secrets.TOTP_SECRET }}
+          TOKEN_FILE: ${{ secrets.TOKEN_FILE }}
+        run: python production_collector.py
+
+      - name: Send Data to Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python send_to_telegram.py
