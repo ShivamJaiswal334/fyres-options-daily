@@ -1,4 +1,5 @@
 from datetime import datetime
+import os
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -8,7 +9,7 @@ from zoneinfo import ZoneInfo
 IST = ZoneInfo("Asia/Kolkata")
 
 
-APP_ID = "F0U2M1W42K"
+APP_ID = os.getenv("APP_ID")
 APP_TYPE = "100"
 
 # Indexes collected when --underlying is not supplied.
@@ -46,8 +47,8 @@ UNDERLYINGS = {
 
 TODAY_IST = datetime.now(IST).date().isoformat()
 
-START_DATE = "2026-08-25"
-END_DATE = "2026-08-25"
+START_DATE = "2026-08-26"
+END_DATE = "2026-08-26"
 
 # Strikes fetched either side of ATM, per expiry, per index.
 # 20 gives ~82 contracts per expiry (41 strikes x CE/PE), which covers

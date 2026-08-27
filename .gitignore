@@ -21,3 +21,20 @@ venv/
 
 # OS
 .DS_Store
+
+# Logs
+*.log
+logs/
+
+# Generated authentication tokens
+fyers_access_token.json
+fyres_access_token.json
+fyres_access_tokens.json
+
+# Environment
+.env
+.env.*
+
+# Generated data
+*.pq
+*.parquet
