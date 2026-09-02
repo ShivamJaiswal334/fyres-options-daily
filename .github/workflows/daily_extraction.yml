@@ -2,8 +2,6 @@ name: Fyers Data Extraction
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "45 12 * * 1-5"
 
 jobs:
   extract:
