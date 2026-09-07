@@ -138,8 +138,8 @@ SPOT_COLUMNS = [
 
 TODAY_IST = datetime.now(IST).date().isoformat()
 
-START_DATE = "2026-09-02"
-END_DATE = "2026-09-02"
+START_DATE = TODAY_IST
+END_DATE = TODAY_IST
 
 # Strikes fetched either side of ATM, per expiry, per index.
 # 20 gives ~82 contracts per expiry (41 strikes x CE/PE), which covers
