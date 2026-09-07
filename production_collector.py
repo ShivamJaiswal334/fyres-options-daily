@@ -14,25 +14,29 @@ Usage:
 """
 
 import argparse
-import json
 import logging
 import time
-from datetime import datetime, timedelta, time as dt_time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
-from fyers_apiv3 import fyersModel
 
 import config
+import futures_collector
+import spot_collector
+from fyers_common import (
+    NoDataAvailable,
+    call_with_retry,
+    create_fyers_client,
+    candle_datetime,
+    atomic_write_parquet,
+)
 from nse_holidays import is_nse_holiday, get_holiday_name
 
 
 # ============================================================
 # CONFIGURATION
 # ============================================================
-
-APP_ID = config.APP_ID
-APP_TYPE = config.APP_TYPE
 
 UNDERLYINGS = config.UNDERLYINGS
 DEFAULT_UNDERLYINGS = config.DEFAULT_UNDERLYINGS
@@ -42,8 +46,6 @@ END_DATE = config.END_DATE
 
 STRIKE_COUNT = config.STRIKE_COUNT
 REQUEST_DELAY_SECONDS = config.REQUEST_DELAY_SECONDS
-MAX_RETRIES = config.MAX_RETRIES
-INITIAL_RETRY_DELAY = config.INITIAL_RETRY_DELAY_SECONDS
 
 TOKEN_FILE = config.TOKEN_FILE
 DATA_DIR = config.DATA_DIR
@@ -52,9 +54,8 @@ LOG_DIR = config.LOG_DIR
 IST = config.IST
 COLUMNS = config.COLUMNS
 
-EXPECTED_INTRADAY_CANDLES = getattr(
-    config, "EXPECTED_INTRADAY_CANDLES", 385
-)
+# Retry policy, client bootstrap, and atomic writers now live in
+# fyers_common; MAX_RETRIES / INITIAL_RETRY_DELAY are consumed there.
 
 
 # ============================================================
@@ -76,124 +77,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-# ============================================================
-# FYERS CLIENT
-# ============================================================
-
-def create_fyers_client():
-    if not TOKEN_FILE.exists():
-        raise FileNotFoundError(
-            f"Token file not found: {TOKEN_FILE}\n"
-            "Run 'python login.py' first to authenticate."
-        )
-
-    with TOKEN_FILE.open("r", encoding="utf-8") as f:
-        token_data = json.load(f)
-
-    access_token = token_data.get("access_token")
-    if not access_token:
-        raise RuntimeError(
-            f"access_token missing from {TOKEN_FILE}\n"
-            "Run 'python login.py' to generate a fresh token."
-        )
-
-    # Warn if token is stale (FYERS tokens expire daily).
-    token_date = datetime.fromtimestamp(
-        TOKEN_FILE.stat().st_mtime, tz=IST
-    ).date()
-    today_ist = datetime.now(IST).date()
-
-    if token_date != today_ist:
-        logger.warning(
-            "Token saved on %s (today is %s IST). "
-            "FYERS tokens expire daily — run 'python login.py' "
-            "if requests fail.",
-            token_date, today_ist,
-        )
-
-    client_id = f"{APP_ID}-{APP_TYPE}"
-    return fyersModel.FyersModel(
-        client_id=client_id,
-        token=access_token,
-        is_async=False,
-        log_path="",
-    )
-
-
-# ============================================================
-# RETRY WRAPPER
-# ============================================================
-
-class NoDataAvailable(RuntimeError):
-    """FYERS gave a definitive "no data" for this request.
-
-    This is not a fault and must not be retried. It means the contract
-    did not trade in the requested window, which is normal for strikes
-    far from ATM and for far-dated expiries. Retrying costs four API
-    calls and seven seconds of backoff per dead contract for an answer
-    that will never change.
-    """
-
-
-def _is_no_data_response(response):
-    """True if FYERS says this contract had no trades.
-
-    Dead strikes return: {'candles': [], 's': 'no_data', 'message': '', 'code': 200}
-    The key signal is s='no_data'. Message is blank.
-    """
-    if not isinstance(response, dict):
-        return False
-
-    status = str(response.get("s", "")).lower()
-    message = str(response.get("message", "")).lower()
-
-    # Primary: FYERS explicitly says no_data
-    if status == "no_data":
-        return True
-
-    # Fallback: message contains known phrases
-    if "no data" in message or "no candle" in message:
-        return True
-
-    return False
-
-
-def call_with_retry(function, description, require_ok=True):
-    last_error = None
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            response = function()
-            if (
-                require_ok
-                and isinstance(response, dict)
-                and response.get("s") != "ok"
-            ):
-                # A definitive "no data" is an answer, not a failure.
-                if _is_no_data_response(response):
-                    raise NoDataAvailable(
-                        response.get("message") or "no data"
-                    )
-                raise RuntimeError(response)
-            return response
-
-        except NoDataAvailable:
-            # Terminal by design: do not burn retries or backoff.
-            raise
-
-        except Exception as error:
-            last_error = error
-            logger.warning(
-                "%s failed (attempt %s/%s): %s",
-                description, attempt, MAX_RETRIES, error,
-            )
-            if attempt < MAX_RETRIES:
-                delay = INITIAL_RETRY_DELAY * (2 ** (attempt - 1))
-                logger.info("Retrying in %.1f seconds...", delay)
-                time.sleep(delay)
-
-    raise RuntimeError(
-        f"{description} failed after {MAX_RETRIES} attempts: {last_error}"
-    )
+# NOTE: The FYERS client, retry policy (call_with_retry / NoDataAvailable),
+# IST candle conversion, and atomic writers now live in fyers_common so the
+# options, futures, and spot collectors share one implementation.
 
 
 # ============================================================
@@ -421,55 +307,38 @@ def discover_contracts(fyers, instrument, trading_date):
 # CHECK IF DATE ALREADY COLLECTED
 # ============================================================
 
-def check_existing_daily_file(trading_date):
-    """Check if the combined daily Parquet already exists and is valid."""
+def date_dir(trading_date):
+    """Per-date output directory: data/date=YYYY-MM-DD/."""
+    return DATA_DIR / f"date={trading_date.isoformat()}"
 
-    date_string = trading_date.isoformat()
-    output_file = DATA_DIR / f"date={date_string}" / "options.parquet"
 
-    if not output_file.exists():
-        return None
-
-    logger.info("Existing file found for %s, validating...", trading_date)
-
+def _valid_options_file(path):
+    """True if an existing options Parquet is present and schema-valid."""
+    if not path.exists():
+        return False
     try:
-        df = pd.read_parquet(output_file, engine="pyarrow")
+        df = pd.read_parquet(path, engine="pyarrow")
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Existing %s is corrupt (%s) — will re-collect.", path, error)
+        return False
+    if df.empty or list(df.columns) != COLUMNS:
+        logger.warning("Existing %s has bad shape — will re-collect.", path)
+        return False
+    return True
 
-        if df.empty:
-            logger.warning("Existing file is empty — will re-collect.")
-            return None
 
-        if list(df.columns) != COLUMNS:
-            logger.warning("Existing file has wrong columns — will re-collect.")
-            return None
+def options_already_collected(trading_date):
+    """True only if every expected options split file already exists validly.
 
-        underlyings = sorted(df["Underlying"].unique())
-        expiries = sorted(str(e) for e in df["Expiry"].unique())
-        contracts = df["Ticker"].nunique()
-
-        logger.info(
-            "SKIPPING %s — valid data exists: %s rows, %s contracts, "
-            "underlyings=%s, expiries=%s",
-            trading_date, len(df), contracts, underlyings, expiries,
-        )
-
-        return {
-            "date": trading_date,
-            "status": "already_collected",
-            "contracts": contracts,
-            "successful": 0,
-            "failed": 0,
-            "rows": len(df),
-            "downloaded_rows": 0,
-            "skipped": True,
-        }
-
-    except Exception as e:
-        logger.warning(
-            "Existing file for %s is corrupt (%s) — will re-collect.",
-            trading_date, e,
-        )
-        return None
+    With options split by exchange, a day is "done" for options only when
+    both the NSE and BSE files are present and pass a schema check. A
+    partial result (e.g. NSE saved, BSE missing) is re-collected.
+    """
+    directory = date_dir(trading_date)
+    for filename in config.OPTIONS_FILENAMES.values():
+        if not _valid_options_file(directory / filename):
+            return False
+    return True
 
 
 # ============================================================
@@ -504,7 +373,7 @@ def download_contract(fyers, contract, trading_date):
         if len(candle) < 7:
             raise RuntimeError(f"Unexpected candle structure: {candle}")
 
-        dt = datetime.fromtimestamp(candle[0], tz=IST)
+        dt = candle_datetime(candle[0])
 
         rows.append({
             "Ticker": symbol,
@@ -577,65 +446,87 @@ def validate_dataframe(df):
 # SAVE COMBINED DAILY FILE
 # ============================================================
 
-def save_daily_file(df, trading_date):
-    """Save one Parquet per day: data/date=YYYY-MM-DD/options.parquet
+def save_options_split(df, trading_date):
+    """Save options split by exchange into the per-date directory.
 
-    Contains ALL indexes, ALL expiries, ALL strikes for that day.
-    Uses zstd compression for ~60% size reduction.
+    NSE underlyings (NIFTY, BANKNIFTY) -> options_nse.parquet
+    BSE underlyings (SENSEX)           -> options_bse.parquet
+
+    Each file carries the same 13-column schema and is written atomically
+    (temp -> read-back -> validate -> rename). Returns {exchange: path}.
+    An exchange with no rows for the day is simply not written.
     """
+    directory = date_dir(trading_date)
+    directory.mkdir(parents=True, exist_ok=True)
 
-    date_string = trading_date.isoformat()
-    output_dir = DATA_DIR / f"date={date_string}"
-    output_dir.mkdir(parents=True, exist_ok=True)
+    outputs = {}
 
-    output_file = output_dir / "options.parquet"
-    temp_file = output_dir / "options.tmp.parquet"
+    for exchange, filename in config.OPTIONS_FILENAMES.items():
+        underlyings = [
+            u for u, ex in config.OPTIONS_EXCHANGE.items() if ex == exchange
+        ]
+        subset = df[df["Underlying"].isin(underlyings)].reset_index(drop=True)
 
-    if output_file.exists():
-        raise FileExistsError(
-            f"Refusing to overwrite: {output_file}"
-        )
+        if subset.empty:
+            logger.info(
+                "No %s options rows for %s — skipping %s.",
+                exchange, trading_date, filename,
+            )
+            continue
 
-    # Atomic write: temp file -> validate -> rename
-    df.to_parquet(temp_file, engine="pyarrow", index=False, compression="zstd")
-
-    try:
-        read_back = pd.read_parquet(temp_file, engine="pyarrow")
-
-        if len(read_back) != len(df):
-            raise RuntimeError("Read-back row count mismatch.")
-
-        valid, errors = validate_dataframe(read_back)
+        valid, errors = validate_dataframe(subset)
         if not valid:
             raise RuntimeError(
-                "Read-back validation failed: " + "; ".join(errors)
+                f"{exchange} options validation failed: " + "; ".join(errors)
             )
 
-        temp_file.replace(output_file)
+        output_file = atomic_write_parquet(subset, directory / filename)
+        outputs[exchange] = str(output_file)
+        logger.info(
+            "Saved %s options: %s (%s rows)",
+            exchange, output_file, len(subset),
+        )
 
-    except Exception:
-        temp_file.unlink(missing_ok=True)
-        raise
+    if not outputs:
+        raise RuntimeError(
+            f"No options rows to save for any exchange on {trading_date}."
+        )
 
-    logger.info("Saved: %s (%s rows, zstd compressed)", output_file, len(df))
-    return output_file
+    return outputs
 
 
 # ============================================================
 # PROCESS ONE TRADING DATE
 # ============================================================
 
-def process_date(fyers, trading_date, selected_underlyings):
-    """Download ALL contracts for ALL indexes/expiries, save one file."""
+def collect_options(fyers, trading_date, selected_underlyings):
+    """Discover and download options for the selected indexes.
 
-    logger.info("=" * 80)
-    logger.info("Processing: %s", trading_date)
-    logger.info("=" * 80)
+    Returns a summary dict. Saves the exchange-split per-day files as a
+    side effect. Skips cleanly (status=already_collected) when both split
+    files already exist and validate. Raises only if collection was
+    attempted and produced no data at all.
+    """
 
-    # Already collected?
-    existing = check_existing_daily_file(trading_date)
-    if existing:
-        return existing
+    if options_already_collected(trading_date):
+        directory = date_dir(trading_date)
+        logger.info(
+            "SKIPPING options for %s — split files already exist.",
+            trading_date,
+        )
+        return {
+            "type": "options",
+            "status": "already_collected",
+            "contracts": 0,
+            "successful": 0,
+            "no_data": 0,
+            "failed": 0,
+            "rows": 0,
+            "outputs": {
+                ex: str(directory / fn)
+                for ex, fn in config.OPTIONS_FILENAMES.items()
+            },
+        }
 
     # Discover and download for each index
     all_rows = []
@@ -685,7 +576,7 @@ def process_date(fyers, trading_date, selected_underlyings):
 
     if not all_rows:
         raise RuntimeError(
-            f"No data downloaded for any index on {trading_date}."
+            f"No options data downloaded for any index on {trading_date}."
         )
 
     # Build combined DataFrame
@@ -700,42 +591,123 @@ def process_date(fyers, trading_date, selected_underlyings):
         ["Underlying", "Expiry", "Strike", "OptionType", "Time"]
     ).reset_index(drop=True)
 
-    # Validate
+    # Validate the combined frame before the exchange split.
     valid, errors = validate_dataframe(df)
     if not valid:
         for err in errors:
             logger.error("VALIDATION ERROR: %s", err)
-        raise RuntimeError("Data validation failed.")
+        raise RuntimeError("Options data validation failed.")
 
-    # Log summary before save
     underlyings = sorted(df["Underlying"].unique())
     expiries = sorted(str(e) for e in df["Expiry"].unique())
     logger.info(
-        "Collected: %s rows | %s unique contracts | "
+        "Options collected: %s rows | %s unique contracts | "
         "indexes=%s | expiries=%s",
         len(df), df["Ticker"].nunique(), underlyings, expiries,
     )
-
     logger.info(
-        "Contracts: %s discovered | %s with data | %s no trades | %s failed",
+        "Options contracts: %s discovered | %s with data | "
+        "%s no trades | %s failed",
         total_contracts, total_successful, total_no_data, total_failed,
     )
 
-    # Save single daily file
-    output_file = save_daily_file(df, trading_date)
+    # Save split by exchange (NSE / BSE).
+    outputs = save_options_split(df, trading_date)
 
     return {
-        "date": trading_date,
+        "type": "options",
         "status": "downloaded",
         "contracts": total_contracts,
         "successful": total_successful,
-        "failed": total_failed,
         "no_data": total_no_data,
+        "failed": total_failed,
         "rows": len(df),
-        "downloaded_rows": len(df),
-        "skipped": False,
-        "output": str(output_file),
+        "outputs": outputs,
     }
+
+
+# ============================================================
+# PROCESS ONE TRADING DATE (options + futures + spot)
+# ============================================================
+
+def process_date(fyers, trading_date, selected_underlyings):
+    """Collect options, futures, and spot for one trading date.
+
+    Each data type is isolated: a failure in one (for example SENSEX
+    futures or a BSE outage) is recorded and does not prevent the others
+    from being collected. The date is only marked "failed" if every data
+    type failed.
+    """
+
+    logger.info("=" * 80)
+    logger.info("Processing: %s", trading_date)
+    logger.info("=" * 80)
+
+    result = {
+        "date": trading_date,
+        "options": None,
+        "futures": None,
+        "spot": None,
+        "errors": {},
+    }
+
+    # ---- Options -------------------------------------------------
+    try:
+        result["options"] = collect_options(
+            fyers, trading_date, selected_underlyings
+        )
+    except Exception as error:  # noqa: BLE001 - isolate this data type
+        logger.exception("Options collection failed for %s", trading_date)
+        result["errors"]["options"] = str(error)
+
+    # ---- Futures -------------------------------------------------
+    try:
+        futures_output = date_dir(trading_date) / config.FUTURES_FILENAME
+        if futures_output.exists():
+            logger.info(
+                "SKIPPING futures for %s — %s already exists.",
+                trading_date, futures_output,
+            )
+            result["futures"] = {
+                "type": "futures",
+                "status": "already_collected",
+                "output": str(futures_output),
+            }
+        else:
+            result["futures"] = futures_collector.collect_futures(
+                fyers, trading_date, futures_output
+            )
+    except Exception as error:  # noqa: BLE001 - isolate this data type
+        logger.exception("Futures collection failed for %s", trading_date)
+        result["errors"]["futures"] = str(error)
+
+    # ---- Spot ----------------------------------------------------
+    try:
+        result["spot"] = spot_collector.collect_spot(
+            fyers, trading_date, date_dir(trading_date)
+        )
+    except Exception as error:  # noqa: BLE001 - isolate this data type
+        logger.exception("Spot collection failed for %s", trading_date)
+        result["errors"]["spot"] = str(error)
+
+    # Overall status: failed only if nothing was produced.
+    produced = [
+        result["options"], result["futures"], result["spot"],
+    ]
+    if not any(produced):
+        result["status"] = "failed"
+    elif result["errors"]:
+        result["status"] = "partial"
+    else:
+        result["status"] = "downloaded"
+
+    logger.info(
+        "Date %s status: %s (errors: %s)",
+        trading_date, result["status"],
+        ", ".join(result["errors"].keys()) or "none",
+    )
+
+    return result
 
 
 # ============================================================
@@ -745,9 +717,10 @@ def process_date(fyers, trading_date, selected_underlyings):
 def parse_args():
     parser = argparse.ArgumentParser(
         description=(
-            "Download 1-min option candles for ALL active expiries "
-            "(weekly + monthly) across NIFTY, BANKNIFTY, SENSEX. "
-            "Saves one Parquet per trading date."
+            "Download 1-min candles per trading date for: options (all "
+            "active expiries across NIFTY, BANKNIFTY, SENSEX, split into "
+            "NSE/BSE files), index futures (near/next/far, all indexes), "
+            "and index spot. Saves per-day files under data/date=YYYY-MM-DD/."
         )
     )
 
@@ -803,11 +776,13 @@ def main():
     start_time = time.time()
 
     logger.info("=" * 80)
-    logger.info("FYERS OPTIONS COLLECTOR - ALL EXPIRIES")
+    logger.info("FYERS COLLECTOR - OPTIONS + FUTURES + SPOT")
     logger.info("=" * 80)
     logger.info("Underlyings   : %s", ", ".join(selected_underlyings))
     logger.info("Date range    : %s -> %s", START_DATE, END_DATE)
     logger.info("Strike count  : %s (per side of ATM)", STRIKE_COUNT)
+    logger.info("Futures       : %s", ", ".join(config.FUTURES_UNDERLYINGS))
+    logger.info("Spot          : %s", ", ".join(config.SPOT_UNDERLYINGS.keys()))
 
     # Parse dates
     start_date = datetime.strptime(START_DATE, "%Y-%m-%d").date()
@@ -818,7 +793,7 @@ def main():
 
     # FYERS client
     logger.info("Creating FYERS client...")
-    fyers = create_fyers_client()
+    fyers = create_fyers_client(TOKEN_FILE)
 
     try:
         profile = fyers.get_profile()
@@ -861,19 +836,17 @@ def main():
 
         try:
             result = process_date(fyers, current_date, selected_underlyings)
-            results.append(result)
-        except Exception:
+        except Exception as error:  # noqa: BLE001 - safety net; process_date isolates internally
             logger.exception("FAILED: %s", current_date)
-            results.append({
+            result = {
                 "date": current_date,
                 "status": "failed",
-                "contracts": 0,
-                "successful": 0,
-                "failed": 1,
-                "rows": 0,
-                "downloaded_rows": 0,
-                "skipped": False,
-            })
+                "options": None,
+                "futures": None,
+                "spot": None,
+                "errors": {"fatal": str(error)},
+            }
+        results.append(result)
 
         current_date += timedelta(days=1)
 
@@ -883,14 +856,36 @@ def main():
 
     runtime = time.time() - start_time
 
-    dates_downloaded = sum(1 for r in results if r["status"] == "downloaded")
-    dates_skipped = sum(1 for r in results if r["status"] == "already_collected")
-    dates_failed = sum(1 for r in results if r["status"] == "failed")
-    total_rows = sum(r.get("downloaded_rows", 0) for r in results)
-    total_contracts = sum(r.get("contracts", 0) for r in results)
-    total_successful = sum(r.get("successful", 0) for r in results)
-    total_failed_contracts = sum(r.get("failed", 0) for r in results)
-    total_no_data_contracts = sum(r.get("no_data", 0) for r in results)
+    dates_downloaded = sum(1 for r in results if r.get("status") == "downloaded")
+    dates_partial = sum(1 for r in results if r.get("status") == "partial")
+    dates_failed = sum(1 for r in results if r.get("status") == "failed")
+
+    def _sum(kind, key):
+        total = 0
+        for r in results:
+            part = r.get(kind)
+            if isinstance(part, dict):
+                total += part.get(key, 0) or 0
+        return total
+
+    # Options aggregates
+    opt_contracts = _sum("options", "contracts")
+    opt_with_data = _sum("options", "successful")
+    opt_no_trades = _sum("options", "no_data")
+    opt_failed = _sum("options", "failed")
+    opt_rows = _sum("options", "rows")
+
+    # Futures aggregates
+    fut_contracts = _sum("futures", "contracts")
+    fut_with_data = _sum("futures", "successful")
+    fut_no_trades = _sum("futures", "no_data")
+    fut_failed = _sum("futures", "failed")
+    fut_rows = _sum("futures", "rows")
+
+    # Spot aggregates
+    spot_with_data = _sum("spot", "successful")
+    spot_failed = _sum("spot", "failed")
+    spot_rows = _sum("spot", "rows")
 
     logger.info("=" * 80)
     logger.info("COLLECTION SUMMARY")
@@ -899,19 +894,26 @@ def main():
     logger.info("Weekends skipped       : %s", total_weekends)
     logger.info("Holidays skipped       : %s", total_holidays)
     logger.info("Dates downloaded       : %s", dates_downloaded)
-    logger.info("Dates already existed  : %s", dates_skipped)
+    logger.info("Dates partial          : %s", dates_partial)
     logger.info("Dates failed           : %s", dates_failed)
-    logger.info("Total contracts found  : %s", total_contracts)
-    logger.info("Contracts with data    : %s", total_successful)
-    logger.info("Contracts no trades    : %s", total_no_data_contracts)
-    logger.info("Failed downloads       : %s", total_failed_contracts)
-    logger.info("Total rows saved       : %s", total_rows)
+    logger.info("-" * 40)
+    logger.info("OPTIONS  found=%s data=%s no_trades=%s failed=%s rows=%s",
+                opt_contracts, opt_with_data, opt_no_trades, opt_failed, opt_rows)
+    logger.info("FUTURES  found=%s data=%s no_trades=%s failed=%s rows=%s",
+                fut_contracts, fut_with_data, fut_no_trades, fut_failed, fut_rows)
+    logger.info("SPOT     indexes_with_data=%s failed=%s rows=%s",
+                spot_with_data, spot_failed, spot_rows)
+    logger.info("-" * 40)
     logger.info("Runtime                : %.1f seconds", runtime)
     logger.info("Output directory       : %s", DATA_DIR)
     logger.info("Log file               : %s", LOG_FILE)
 
-    if dates_failed == 0:
+    if dates_failed == 0 and dates_partial == 0:
         logger.info("SUCCESS: ALL DATES COLLECTED")
+    elif dates_failed == 0:
+        logger.warning(
+            "PARTIAL: some data types were skipped on some dates - review log"
+        )
     else:
         logger.error("RESULT: SOME DATES FAILED - INVESTIGATE")
         raise SystemExit(1)
