@@ -1,0 +1,108 @@
+name: Daily FYERS Extraction
+
+# Runs the full pipeline unattended:
+#   login.py -> production_collector.py -> drive_sync.py -> send_to_telegram.py
+#
+# Scheduled Mon-Fri at 16:30 IST (one hour after the 15:30 IST close, so
+# FYERS has finalized the day's 1-minute candles). Also runnable on demand
+# from the Actions tab with an optional date for backfills.
+
+on:
+  schedule:
+    # 16:30 IST = 11:00 UTC. Mon-Fri.
+    - cron: "0 11 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "Trading date to collect (YYYY-MM-DD). Leave blank for today (IST)."
+        required: false
+        default: ""
+
+# Avoid overlapping runs writing to the same Drive files.
+concurrency:
+  group: daily-fyers-extraction
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    env:
+      # ---- FYERS ----
+      FY_ID: ${{ secrets.FY_ID }}
+      APP_ID_TYPE: ${{ secrets.APP_ID_TYPE }}
+      PIN: ${{ secrets.PIN }}
+      APP_ID: ${{ secrets.APP_ID }}
+      APP_TYPE: ${{ secrets.APP_TYPE }}
+      APP_SECRET: ${{ secrets.APP_SECRET }}
+      REDIRECT_URI: ${{ secrets.REDIRECT_URI }}
+      TOTP_SECRET: ${{ secrets.TOTP_SECRET }}
+      # ---- Google Drive (OAuth preferred; service account is a fallback) ----
+      GOOGLE_OAUTH_TOKEN_JSON: ${{ secrets.GOOGLE_OAUTH_TOKEN_JSON }}
+      GOOGLE_OAUTH_CLIENT_SECRET_JSON: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET_JSON }}
+      GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+      # ---- Telegram ----
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # The collector defaults its date to config.START_DATE (a fixed date),
+      # NOT to "today". So we resolve the target date here and pass it
+      # explicitly to every date-aware step, keeping them all in sync.
+      # Uses the manual input if given, else today's date in IST.
+      - name: Resolve trading date (IST)
+        id: date
+        run: |
+          if [ -n "${{ github.event.inputs.date }}" ]; then
+            TRADING_DATE="${{ github.event.inputs.date }}"
+          else
+            TRADING_DATE="$(TZ=Asia/Kolkata date +%F)"
+          fi
+          echo "trading_date=${TRADING_DATE}" >> "$GITHUB_OUTPUT"
+          echo "Trading date: ${TRADING_DATE}"
+
+      - name: Authenticate with FYERS
+        run: python login.py
+
+      - name: Collect options + futures + spot
+        run: python production_collector.py --date "${{ steps.date.outputs.trading_date }}"
+
+      - name: Append to Google Drive
+        run: python drive_sync.py --date "${{ steps.date.outputs.trading_date }}"
+
+      # Telegram runs even if an earlier step failed, so you still receive
+      # whatever files were produced for the day.
+      - name: Send files to Telegram
+        if: always()
+        run: python send_to_telegram.py --date "${{ steps.date.outputs.trading_date }}"
+
+      # Always upload logs and the per-day data as an artifact for debugging,
+      # regardless of success/failure.
+      - name: Upload logs and data (debug artifact)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fyers-run-${{ steps.date.outputs.trading_date }}
+          path: |
+            logs/
+            data/date=${{ steps.date.outputs.trading_date }}/
+          if-no-files-found: ignore
+          retention-days: 7
