@@ -138,14 +138,14 @@ SPOT_COLUMNS = [
 
 TODAY_IST = datetime.now(IST).date().isoformat()
 
-START_DATE = "2026-09-04"
-END_DATE = "2026-09-04"
+START_DATE = "TODAY_IST"
+END_DATE = "TODAY_IST"
 
 # Strikes fetched either side of ATM, per expiry, per index.
 # 20 gives ~82 contracts per expiry (41 strikes x CE/PE), which covers
 # any realistic strategy width. Going much higher mostly adds strikes
 # that never trade intraday.
-STRIKE_COUNT = 40
+STRIKE_COUNT = 5
 
 REQUEST_DELAY_SECONDS = 0.25
 MAX_RETRIES = 4
