@@ -145,7 +145,7 @@ END_DATE = "TODAY_IST"
 # 20 gives ~82 contracts per expiry (41 strikes x CE/PE), which covers
 # any realistic strategy width. Going much higher mostly adds strikes
 # that never trade intraday.
-STRIKE_COUNT = 5
+STRIKE_COUNT = 40
 
 REQUEST_DELAY_SECONDS = 0.25
 MAX_RETRIES = 4
