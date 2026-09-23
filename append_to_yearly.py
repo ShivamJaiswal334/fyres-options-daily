@@ -41,7 +41,7 @@ from pathlib import Path
 import duckdb
 
 import config
-from drive_sync import (
+from merge_core import (
     _sql_literal,
     _sql_ident,
     parquet_row_count,

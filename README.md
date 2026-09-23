@@ -1,8 +1,8 @@
 # FYERS Daily Market Data Pipeline
 
 Collects **1-minute market data** from the FYERS API every trading day and
-keeps a growing per-year history on Google Drive, with a copy of each day's
-files sent to Telegram. Three data types are collected:
+keeps a growing history on **Backblaze B2** object storage, with a copy of
+each day's files sent to Telegram. Three data types are collected:
 
 - **Options** — OHLC + Volume + Open Interest for **NIFTY**, **BANKNIFTY**,
   **SENSEX**, across every expiry actively trading that day. Saved split by
@@ -12,7 +12,13 @@ files sent to Telegram. Three data types are collected:
 - **Spot** — the underlying index level for all three indexes.
 
 The whole thing runs unattended from GitHub Actions: authenticate → collect →
-append to Google Drive → send to Telegram.
+append to Backblaze B2 → send to Telegram.
+
+Storage model: options and futures are written to **monthly** files on B2
+(`..._YYYY-MM.parquet`) so each daily run stays tiny and cap-safe; spot is a
+single cumulative CSV per index. The big per-year files are assembled on your
+own machine with the offline rollup tools. See **[B2_SETUP.md](B2_SETUP.md)**
+and **[OFFLINE_GUIDE.md](OFFLINE_GUIDE.md)**.
 
 ---
 
@@ -23,13 +29,13 @@ login.py                 get a fresh daily FYERS token
    │
 production_collector.py  collect options + futures + spot -> data/date=YYYY-MM-DD/
    │
-drive_sync.py            append each file into the per-year "source of truth" on Drive
+b2_sync.py               append each file into its monthly/cumulative file on Backblaze B2
    │
 send_to_telegram.py      send the day's files to Telegram, each captioned
 ```
 
-On GitHub Actions, `.github/workflows/daily.yml` runs all four in order,
-Mon-Fri after the market close.
+On GitHub Actions, `.github/workflows/daily_extraction.yml` runs all four in
+order, Mon-Fri after the market close.
 
 ---
 
@@ -47,29 +53,34 @@ data/date=YYYY-MM-DD/
     spot_Sensex.csv         SENSEX spot
 ```
 
-These are the raw daily files. `drive_sync.py` appends them into the per-year
-files on Drive.
+These are the raw daily files. `b2_sync.py` appends them into the files on
+Backblaze B2.
 
 ---
 
-## Google Drive layout (the history)
+## Backblaze B2 layout (the history)
 
-`drive_sync.py` maintains one **per-year "source of truth" file** per data
-type, matching the existing historical archive:
+`b2_sync.py` appends each daily file into its target on B2. Options and
+futures use **monthly** files (small daily downloads = cap-safe); spot is one
+cumulative CSV per index:
 
-| Drive folder   | File(s)                                                        | Fed by |
-|----------------|----------------------------------------------------------------|--------|
-| `Options Data` | `NSE_INDEX_OPTIONS_<year>.parquet`, `BSE_INDEX_OPTIONS_<year>.parquet` | `options_nse.parquet`, `options_bse.parquet` |
-| `Futures Data` | `INDEX_FUTURES_<year>.parquet`                                 | `futures.parquet` |
-| `Spot Data`    | `Nifty 50.csv`, `Nifty Bank.csv`, `Sensex.csv` (cumulative)    | the three spot CSVs |
-| `Archive`      | dated copies of every raw daily file (optional)                | all of the above |
+| B2 prefix      | Object(s)                                                              | Fed by |
+|----------------|------------------------------------------------------------------------|--------|
+| `Options Data` | `NSE_INDEX_OPTIONS_<year>-<month>.parquet`, `BSE_INDEX_OPTIONS_<year>-<month>.parquet` | `options_nse.parquet`, `options_bse.parquet` |
+| `Futures Data` | `INDEX_FUTURES_<year>-<month>.parquet`                                 | `futures.parquet` |
+| `Spot Data`    | `NIFTY 50.csv`, `NIFTY BANK.csv`, `SENSEX.csv` (cumulative)            | the three spot CSVs |
+| `Archive`      | dated copies of every raw daily file (optional)                        | all of the above |
 
-Each per-year file has a hidden `.<name>.dates.json` sidecar listing the dates
+Each object has a hidden `.<name>.dates.json` sidecar listing the dates
 already ingested. This makes appends **idempotent**: re-running a day is
 skipped, and duplicate rows are dropped on natural keys even if the sidecar is
 lost.
 
-Full Drive/GitHub setup is in **[DRIVE_SETUP.md](DRIVE_SETUP.md)**.
+The big **per-year** parquet files are built on your own machine from the
+monthly files using `local_yearly_append.py` (or `append_to_yearly.py` for
+loose local files) — see **[OFFLINE_GUIDE.md](OFFLINE_GUIDE.md)**.
+
+Full B2/GitHub setup is in **[B2_SETUP.md](B2_SETUP.md)**.
 
 ---
 
@@ -88,9 +99,8 @@ python login.py
 # 4. Collect today's options + futures + spot
 python production_collector.py
 
-# 5. Append to Google Drive (needs drive_config.py + OAuth set up;
-#    opens a browser once, then reuses the cached token — see DRIVE_SETUP.md)
-python drive_sync.py
+# 5. Append to Backblaze B2 (needs the four B2_* values in .env — see B2_SETUP.md)
+python b2_sync.py
 
 # 6. Send the day's files to Telegram
 python send_to_telegram.py
@@ -103,7 +113,7 @@ Steps 4-6 each accept `--date YYYY-MM-DD` for a specific day.
 ## Credentials
 
 Set these in a local `.env` (for local runs) and as **GitHub secrets** (for the
-scheduled workflow). See [DRIVE_SETUP.md](DRIVE_SETUP.md) for the full secret
+scheduled workflow). See [B2_SETUP.md](B2_SETUP.md) for the full secret
 list and how to add them.
 
 ### FYERS (used by `login.py`)
@@ -120,22 +130,18 @@ list and how to add them.
 | `TOTP_SECRET` | Base32 secret behind your 2FA QR code (the raw secret, not the 6-digit code) — this is what makes login unattended |
 | `TOKEN_FILE` | Where to save the token (optional; defaults to `./fyers_access_token.json`) |
 
-### Google Drive (used by `drive_sync.py`)
+### Backblaze B2 (used by `b2_sync.py`)
 
-Drive auth prefers **OAuth user credentials** (you log in once; a refresh
-token is cached and reused unattended). This is required on a **personal
-Gmail** because a service account has no storage quota there and cannot
-create files. A service-account key is still accepted as a fallback (e.g.
-for Google Workspace Shared Drives). See [DRIVE_SETUP.md](DRIVE_SETUP.md).
+B2 uses its S3-compatible API — an application key (id + secret), no browser,
+no OAuth. Files are owned by the bucket, so creating/overwriting objects just
+works. See [B2_SETUP.md](B2_SETUP.md) for how to create the bucket and key.
 
 | Variable | What it is |
 |----------|-----------|
-| `GOOGLE_OAUTH_CLIENT_SECRET_JSON` | (OAuth) The Desktop OAuth client JSON. Contents or a file path. Locally you can instead just drop the file at `client_secret.json`. |
-| `GOOGLE_OAUTH_TOKEN_JSON` | (OAuth, CI only) The cached token created by the first local login. Paste its contents as a GitHub secret so Actions runs unattended (no browser in CI). |
-| `GOOGLE_SERVICE_ACCOUNT_JSON` | (Fallback) The service-account key JSON. Only works for editing files that already exist, or for Shared Drives. Not usable to create files on a personal Gmail. |
-
-Auth precedence in `drive_client.py`:
-`OAuth token env → OAuth token file → OAuth client-secret browser flow → service account`.
+| `B2_KEY_ID` | The application **keyID** |
+| `B2_APP_KEY` | The application key **secret** |
+| `B2_BUCKET` | Your bucket name (e.g. `fyers-market-data`) |
+| `B2_ENDPOINT` | The bucket's S3 endpoint, e.g. `https://s3.us-west-004.backblazeb2.com` |
 
 ### Telegram (used by `send_to_telegram.py`)
 
@@ -154,8 +160,17 @@ Auth precedence in `drive_client.py`:
 |------|--------------|------|
 | `login.py` | Authenticates with FYERS via TOTP, saves the daily access token. | Every day, first |
 | `production_collector.py` | Collects options + futures + spot for the date range and writes the per-day files. | Every day |
-| `drive_sync.py` | Appends the per-day files into the per-year files on Google Drive (idempotent, atomic, archived). | Every day |
+| `b2_sync.py` | Appends the per-day files into their monthly/cumulative files on Backblaze B2 (idempotent, atomic, archived). | Every day |
 | `send_to_telegram.py` | Sends the day's files to Telegram, each captioned with date and contents. | Every day |
+
+### Offline tools (run by hand, on your machine)
+
+| File | What it does |
+|------|--------------|
+| `local_yearly_append.py` | Downloads B2 monthly files and appends them into your **local** per-year parquet (duplicate-day skip + missing-day warning). |
+| `append_to_yearly.py` | Appends any local folder of parquet day-files into a local year file (no B2). Same duplicate/missing-day checks. |
+| `repair_spot_file.py` | One-time fix for a spot CSV whose date column mixes formats; normalizes and de-dupes. |
+| `cleanup_b2_versions.py` | Deletes old (non-current) B2 object versions so only the working file remains. |
 
 ### Collectors (imported by `production_collector.py`)
 
@@ -166,12 +181,13 @@ Auth precedence in `drive_client.py`:
 | `spot_collector.py` | Downloads 1-min index (spot) candles, one CSV per index. |
 | `fyers_common.py` | Shared FYERS client, retry/no-data policy, IST candle conversion, and atomic parquet/CSV writers used by every collector. |
 
-### Drive layer
+### Storage layer (Backblaze B2)
 
 | File | Role |
 |------|------|
-| `drive_config.py` | **Edit this once.** All Drive settings in one place: folder IDs, per-year file names, dedup keys, service-account env var. |
-| `drive_client.py` | Thin Google Drive API wrapper (find / download / upload / atomic replace). |
+| `b2_config.py` | All B2 settings: prefixes, monthly/yearly file names, dedup keys, and the `B2_*` env-var names. |
+| `b2_client.py` | Thin S3-compatible B2 wrapper (find / download / upload). |
+| `merge_core.py` | Storage-agnostic merge/dedup/parquet helpers shared by the sync and offline tools (schema-aware merge, tight compression, refuse-to-shrink, sidecars). |
 
 ### Config & support
 
@@ -180,8 +196,9 @@ Auth precedence in `drive_client.py`:
 | `config.py` | Index symbols, strike count, retry settings, paths, and all schemas (options 13-col, futures 12-col, spot 6-col), plus per-day output filenames. |
 | `nse_holidays.py` | NSE F&O holiday calendar. **Update each year.** |
 | `fyers_auto_auth.py` | Authentication implementation used by `login.py`. |
-| `.github/workflows/daily.yml` | Scheduled GitHub Actions workflow running the full chain. |
-| `DRIVE_SETUP.md` | Step-by-step free setup for the Drive service account and GitHub secrets. |
+| `.github/workflows/daily_extraction.yml` | Scheduled GitHub Actions workflow running the full chain. |
+| `B2_SETUP.md` | Step-by-step setup for the Backblaze B2 bucket, app key, and GitHub secrets. |
+| `OFFLINE_GUIDE.md` | How to build/update the local per-year files from B2 monthly files (offline). |
 
 ---
 
@@ -242,15 +259,16 @@ and validate; futures/spot skip on their own existing files.
 
 ## Scheduling on GitHub Actions
 
-`.github/workflows/daily.yml` runs Mon-Fri at **16:30 IST** (`0 11 * * 1-5`
-UTC), one hour after the 15:30 IST close so FYERS has finalized the day's
-candles. It also has a manual **Run workflow** button (Actions tab) with an
+`.github/workflows/daily_extraction.yml` runs Mon-Fri at **16:30 IST**
+(`0 11 * * 1-5` UTC), one hour after the 15:30 IST close so FYERS has
+finalized the day's candles. It also has a manual **Run workflow** button
+(Actions tab) with an
 optional date input for backfills.
 
 The workflow: install deps → `login.py` → `production_collector.py` →
-`drive_sync.py` → `send_to_telegram.py`. Telegram and log upload run even if an
+`b2_sync.py` → `send_to_telegram.py`. Telegram and log upload run even if an
 earlier step fails, so you still get whatever was collected. All credentials
-come from repo secrets (see [DRIVE_SETUP.md](DRIVE_SETUP.md)).
+come from repo secrets (see [B2_SETUP.md](B2_SETUP.md)).
 
 To run it locally on a schedule instead, use Windows Task Scheduler with the
 four commands from Quick start, and set "Start in" to the project directory so
@@ -341,124 +359,76 @@ Only `failed` matters. A large `no_trades` count is normal and tracks liquidity.
 | Auth errors on every contract | Expired token | `python login.py` |
 | `CERTIFICATE_VERIFY_FAILED` | Corporate proxy intercepting TLS | Already handled: FYERS endpoints skip verification |
 | `code -99 Bad request` on option chain | Collecting a past date whose contracts expired | Cannot be fixed; collect current dates |
-| `Drive folder IDs are not configured` | `DRIVE_FOLDERS` still has placeholders | Fill in `drive_config.py` (see DRIVE_SETUP.md) |
-| `No Drive credentials found` | Neither OAuth nor a service account is set up | Set up OAuth (drop `client_secret.json`, run once) — see DRIVE_SETUP.md |
-| `invalid_grant: Invalid JWT Signature` | Service-account key was rotated/deleted on Google's side | Switch to OAuth (recommended for personal Gmail), or generate a fresh key |
-| `storageQuotaExceeded` / "Service Accounts do not have storage quota" | A service account can't create files on personal Gmail | Use OAuth so files are owned by you |
-| `Access blocked: ... has not completed Google verification` | OAuth consent screen unverified | Click **Advanced → Go to (unsafe) → Allow** once, or add yourself as a Test user |
-| Drive file size ~doubled after sync | (fixed) merge shuffled rows, hurting compression | Update code; the file shrinks on its next sync |
-| Spot file misaligned / `Date` vs `timestamp` columns | (fixed) historical schema differed from daily file | Update code; the CSV merge now conforms to the historical schema |
-| `DuckDB merge lost rows: ... Refusing to upload` | Dedup keys don't match the historical schema (would delete data) | Check the historical file's key columns; do not override |
-| Spot "current date present but says 0 data" | File already has the date but the sidecar doesn't record it | `python drive_sync.py --date <date> --repair-sidecar` |
-| Drive storage far larger than file sizes | Old file **revisions** from repeated full re-uploads | Prune revisions (Manage versions) and empty Trash |
-| `Ambiguous: N files named ...` | Duplicate files with the same name in a Drive folder | Remove/rename the extras |
+| `B2 is not configured` | A `B2_*` value is missing | Set all four `B2_*` (secrets or `.env`) — see B2_SETUP.md |
+| `SignatureDoesNotMatch` / `403` | Wrong key or key lacks Read+Write | Recreate the app key with Read+Write on the bucket |
+| `NoSuchBucket` / `404` everywhere | Bucket name or endpoint wrong | Match `B2_BUCKET` / `B2_ENDPOINT` to the bucket page |
+| Spot `NOT FOUND` / tiny new spot file created | Object name/case ≠ `b2_config.SPOT_FILES` | Match names exactly (case-sensitive) |
+| `DuckDB merge lost rows: ... Refusing` | Dedup keys don't match the schema (would delete data) | Check the file's key columns; do not override |
+| Spot "current date present but says 0 data" | File has the date but the sidecar doesn't record it | `python b2_sync.py --date <date> --repair-sidecar` |
+| Files look like they "duplicate" every run / storage grows | B2 keeps old versions by default | Bucket Lifecycle → "keep only the last version"; `python cleanup_b2_versions.py --apply` |
+| `Class B cap exceeded` | Free daily download cap hit | Monthly model avoids this; raise cap on B2 Caps & Alerts if needed |
 | SENSEX missing from futures | (fixed) symbol-master expiry parsing | Ensure `futures_symbols.py` is current |
 | Holiday not skipped | Missing from the calendar | Add it to `nse_holidays.py` |
 
 ---
 
-## Google Drive sync — how the append works and what to watch
+## Backblaze B2 sync — how the append works and what to watch
 
-This section documents the Drive layer behavior and the fixes made to it.
-Read it before running `drive_sync.py` against real historical files.
+Full setup is in **[B2_SETUP.md](B2_SETUP.md)**; the offline year-file tools
+are in **[OFFLINE_GUIDE.md](OFFLINE_GUIDE.md)**. Key points:
 
-### It is a full re-write, not an in-place append
+### Monthly files keep it cap-safe
 
-`drive_sync.py` does **not** append a small delta to the file on Drive. For
-every file, every run, it:
+Options and futures append into **monthly** objects
+(`..._YYYY-MM.parquet`). Each daily run only downloads/uploads the current
+month's small file, so it never breaches B2's free bandwidth/transaction
+caps (rewriting a full-year file every day did). Spot is a single cumulative
+CSV per index (small enough to append directly). The big per-year parquet
+files are built on your machine via `local_yearly_append.py`.
 
-1. downloads the **entire** current per-year file,
-2. merges the new day in (dedup on natural keys),
-3. **re-writes the whole file**, then
-4. uploads it back, replacing the old file's bytes (same file id).
+### Idempotent + safe writes
 
-Consequences to keep in mind:
+- **Sidecar idempotency:** each object has a `.<name>.dates.json` sidecar of
+  ingested dates; a date already recorded is skipped. Duplicate rows are also
+  dropped on natural keys, so a lost sidecar can't cause double-counting.
+- **Schema-aware merge:** daily rows are conformed to the existing file's
+  schema — parquet unioned **by name** (existing-only columns filled `NULL`),
+  spot CSV maps `timestamp` to a historical `Date`/`Time`. Mismatched layouts
+  never misalign or crash.
+- **Tight parquet:** merged files are sorted before writing and use `zstd`
+  level 19 + 1M-row groups (`merge_core._PARQUET_WRITE_OPTIONS`), so they
+  don't balloon.
+- **Refuse to shrink:** a merge that would lose rows raises and does not
+  upload, leaving the good file intact.
 
-- The final **file size is decided by how all rows are re-encoded**, not by
-  the size of the day you added. A few MB of new data does not add a few MB;
-  the whole file is rewritten.
-- Each run downloads and re-uploads the full file. For the large options
-  files this is the slow, bandwidth-heavy part. It is intentional — it buys
-  atomic, verified, never-corrupt writes.
-- Because Drive keeps **file version history**, repeated full re-uploads can
-  make your Drive *storage* usage far exceed the visible file size (old
-  revisions still count). If storage looks much larger than the files, prune
-  old revisions (right-click file → Manage versions) and empty Trash.
+### "Current date present but says 0 data"
 
-### Parquet size / "file doubling" (fixed)
-
-The merge dedups with `row_number()` window functions, which **shuffle row
-order**. Parquet compression depends on similar values being adjacent, so a
-shuffled write ballooned the file ~5-6x for the same data. Fixes:
-
-- The merge now **sorts by the natural keys (`ORDER BY`) before writing**, so
-  compression locality is restored.
-- Parquet is written with a tight layout: `zstd` level 19 and 1,000,000-row
-  row groups (`_PARQUET_WRITE_OPTIONS` in `drive_sync.py`).
-
-Effect: a bloated file shrinks back to its proper size the **next time it is
-synced** (the whole file is re-encoded). All three parquet files (NSE
-options, BSE options, futures) share this merge, so all three are covered.
-Spot files are CSV (no compression), so this never applied to them.
-
-### Schema-aware merge (fixed)
-
-The historical per-year files can differ in shape from the fresh daily files
-("enriched" columns, different column order, or spot stored as `Date`/`Time`
-instead of `timestamp`). The old merge assumed identical schemas and either
-crashed (parquet `UNION ALL` column-count error) or produced misaligned,
-half-empty double columns (spot). Fixes:
-
-- **Parquet:** the existing file's schema is the source of truth. Both inputs
-  are projected onto its columns **by name** (daily-only columns dropped;
-  existing-only columns filled `NULL`), then unioned `by name`.
-- **Spot / CSV:** new rows are **conformed** to the historical file's schema.
-  If the historical file uses `Date` (+ optional `Time`), the collector's
-  `timestamp` is split into those columns; dedup keys are resolved against
-  whatever the historical schema actually uses.
-
-### Data-loss guard
-
-After a parquet merge the row count is checked both ways: it must not exceed
-`before + new` (over-count) **and** must not drop below `before` (loss). If a
-merge would shrink the file — e.g. dedup keys don't match the historical
-schema and rows collapse — it **raises and refuses to upload**, leaving the
-good file on Drive untouched. If you see this error, the schemas/keys need
-checking, not overriding.
-
-### "Current date present but says 0 data / not updating"
-
-This is usually the **sidecar guard**, not lost data. If a per-year file
-already contains the date but its `.<name>.dates.json` sidecar does not list
-it, the sync refuses to re-append (to avoid duplicates) and reports
-`rows_added=0` / `sidecar_repair_needed`. The data is already there. Fix:
+Usually the sidecar guard, not lost data — the object already has the date
+but the sidecar doesn't list it. Record it:
 
 ```powershell
-# preview first
-python drive_sync.py --date 2026-09-04 --repair-sidecar --dry-run
-# then record the already-present date in the sidecar
-python drive_sync.py --date 2026-09-04 --repair-sidecar
+python b2_sync.py --date 2026-09-04 --repair-sidecar --dry-run   # preview
+python b2_sync.py --date 2026-09-04 --repair-sidecar             # apply
 ```
-
-If instead it reports the existing row count **differs** from your local
-file, that day on Drive is a different version — inspect before overwriting.
 
 ### Backfilling a past date
 
-No code edit needed — pass `--date`. The per-day files must already exist
-locally under `data/date=YYYY-MM-DD/` (run `production_collector.py` first if
-not). Always dry-run first:
+Pass `--date` (per-day files must exist locally under `data/date=YYYY-MM-DD/`;
+run `production_collector.py` first if not). Dry-run first:
 
 ```powershell
-python drive_sync.py --date 2026-08-26 --dry-run   # download + merge, no upload
-python drive_sync.py --date 2026-08-26             # real run
+python b2_sync.py --date 2026-08-26 --dry-run   # download + merge, no upload
+python b2_sync.py --date 2026-08-26             # real run
+# range (one date per call):
+"2026-08-25","2026-08-26","2026-08-27" | ForEach-Object { python b2_sync.py --date $_ }
 ```
 
-For a range, loop it (one date per call):
+### Keep only the working file on B2
 
-```powershell
-"2026-08-25","2026-08-26","2026-08-27" | ForEach-Object { python drive_sync.py --date $_ }
-```
+B2 keeps old versions by default, which can look like files "duplicating"
+each run. Set the bucket Lifecycle to **"keep only the last version"**, and
+clean up existing old versions with `python cleanup_b2_versions.py --apply`
+(dry-run by default). See B2_SETUP.md.
 
 Reading the merge log line: `rows: before -> after (+added)`. `+added` ≈ one
 day = healthy; `+0` = already present (idempotent); a large `+added` for a

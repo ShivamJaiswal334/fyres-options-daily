@@ -50,8 +50,8 @@ import b2_config
 from b2_client import B2Client, B2Error
 from nse_holidays import is_nse_holiday, get_holiday_name
 
-# Reuse the proven, storage-agnostic parquet helpers from drive_sync.
-from drive_sync import (
+# Reuse the proven, storage-agnostic parquet helpers.
+from merge_core import (
     _sql_literal,
     _sql_ident,
     parquet_row_count,

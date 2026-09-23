@@ -1,8 +1,8 @@
 """Backblaze B2 storage client (S3-compatible), drop-in for DriveClient.
 
-Exposes the same method surface the sync uses, so the merge / idempotency /
-size-fix logic in drive_sync.py works unchanged. The mapping from the Drive
-model to the B2 (S3) model:
+Exposes the method surface the sync uses (find/download/upload/read), so the
+merge / idempotency / size-fix logic in merge_core.py works unchanged. The
+mapping from a folder/file model to the B2 (S3) model:
 
     Drive "folder_id"  ->  B2 key PREFIX   (e.g. "Options Data")
     Drive "file_id"    ->  B2 object KEY   (prefix + "/" + name)
