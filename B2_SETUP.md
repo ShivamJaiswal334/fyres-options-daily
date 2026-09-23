@@ -234,6 +234,47 @@ step uploads to B2 — it only reads.
 
 ---
 
+## Keeping only the working file (B2 versions)
+
+Backblaze B2 buckets **keep every version of a file by default**. The daily
+sync overwrites the same object in place, so each run leaves the previous
+bytes behind as a hidden older version. Those old versions still use storage
+and, in the B2 web UI, can look like the file is "duplicating" every run.
+Your **current** file is always correct — this is only about old versions
+piling up.
+
+### 1) Stop it happening (one-time bucket setting)
+
+In the B2 console → your bucket → **Lifecycle Settings** → choose
+**"Keep only the last version of the file"**. From then on B2 keeps just the
+current version and expires older ones automatically. This is the
+recommended setting for this pipeline.
+
+### 2) Clean up what already accumulated
+
+Run the cleanup tool (dry-run first — it deletes nothing until `--apply`):
+
+```powershell
+# see what would be removed across the whole bucket
+python cleanup_b2_versions.py --dry-run
+
+# actually delete the old versions
+python cleanup_b2_versions.py --apply
+
+# scope to one folder, e.g. just spot
+python cleanup_b2_versions.py --apply --prefix "Spot Data/"
+```
+
+It only ever deletes **non-current** versions (the live file is never
+touched) and **keeps `.bak` backups** unless you add `--include-bak`. Once
+you're confident the repaired spot files are good, you can drop the backups:
+
+```powershell
+python cleanup_b2_versions.py --apply --include-bak
+```
+
+---
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -249,3 +290,4 @@ step uploads to B2 — it only reads.
 | Local rollup: `DUPLICATE day(s) ... SKIPPED` | That day is already in the local year file | Expected/safe — the day is not re-added; nothing to fix |
 | Local rollup: `month already rolled in — skipping` | The month sidecar already recorded this month | Use `--force` to re-check (duplicate days are still skipped) |
 | Local rollup: `Local append lost rows ... Refusing` | The merge would shrink the local file | Investigate the month file; do not overwrite the local year file |
+| Files look like they "duplicate" every run / storage grows | B2 keeps old versions by default | Set bucket Lifecycle to "keep only the last version"; run `python cleanup_b2_versions.py --apply` |
