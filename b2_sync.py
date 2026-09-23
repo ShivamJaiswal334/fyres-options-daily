@@ -1,9 +1,9 @@
 """Append one trading day's local outputs into the per-year "source of
 truth" files on Backblaze B2.
 
-This is the B2 counterpart of drive_sync.py. It reuses drive_sync's pure,
-storage-agnostic merge/idempotency core unchanged — the DuckDB parquet
-merge (schema-aware, ORDER BY for tight compression, data-loss guard), the
+It reuses the pure, storage-agnostic merge/idempotency core in
+merge_core.py unchanged — the DuckDB parquet merge (schema-aware, ORDER BY
+for tight compression, data-loss guard), the
 spot CSV schema-conform, and the .dates.json sidecar logic — and only
 swaps the storage backend to B2 (via b2_client.B2Client).
 
@@ -39,8 +39,8 @@ import config
 import b2_config
 from b2_client import B2Client, B2Error
 
-# Reuse the proven, storage-agnostic merge/idempotency core from drive_sync.
-from drive_sync import (
+# Reuse the proven, storage-agnostic merge/idempotency core.
+from merge_core import (
     SyncItem,
     read_frame,
     parquet_row_count,
