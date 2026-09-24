@@ -8,9 +8,7 @@ name: Daily FYERS Extraction
 # from the Actions tab with an optional date for backfills.
 
 on:
-  schedule:
-    # 16:30 IST = 11:00 UTC. Mon-Fri.
-    - cron: "0 11 * * 1-5"
+  
   workflow_dispatch:
     inputs:
       date:
