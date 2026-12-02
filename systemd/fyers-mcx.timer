@@ -1,0 +1,10 @@
+[Unit]
+Description=Timer for FYERS MCX Extraction (23:45 IST / 18:15 UTC Mon-Fri)
+
+[Timer]
+# MCX closes at 23:30 IST. Runs at 23:45 IST (18:15 UTC).
+OnCalendar=Mon..Fri *-*-* 18:15:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

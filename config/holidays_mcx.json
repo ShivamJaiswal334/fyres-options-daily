@@ -1,0 +1,12 @@
+{
+  "description": "MCX Commodity Trading Holidays (Baseline 2026 - Morning & Evening Closures)",
+  "holidays": {
+    "2026-01-26": "Republic Day",
+    "2026-04-03": "Good Friday",
+    "2026-08-15": "Independence Day",
+    "2026-10-02": "Mahatma Gandhi Jayanti",
+    "2026-11-09": "Diwali (Laxmi Puja - Evening Muhurat Trading Only)",
+    "2026-12-25": "Christmas"
+  },
+  "special_saturdays": []
+}

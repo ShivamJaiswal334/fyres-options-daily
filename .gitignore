@@ -1,40 +1,34 @@
-# Environment / credentials
+# Environment & Credentials
 .env
 .env.*
+*.json.tmp
 
-# Fyers authentication tokens
-fyres_access_token.json
-*.token
-*.tokens
-
-# Python
-__pycache__/
-*.py[cod]
-
-# Virtual environment
-venv/
-.venv/
-
-# Generated data
-*.pq
-*.parquet
-
-# OS
-.DS_Store
-
-# Logs
-*.log
-logs/
-
-# Generated authentication tokens
+# FYERS Authentication Tokens
 fyers_access_token.json
 fyres_access_token.json
-fyres_access_tokens.json
+*.token
 
-# Environment
-.env
-.env.*
+# Logs
+logs/
+*.log
+fyersApi.log
+fyersRequests.log
 
-# Generated data
-*.pq
-*.parquet
+# Temporary & Download Caches
+cache/
+*.tmp
+
+# Local Market Data (Stored on Oracle 200GB SSD, synced via download_from_oracle.py)
+data/incoming/
+data/processed/
+
+# Python & Environment
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# OS Specific
+.DS_Store
+Thumbs.db

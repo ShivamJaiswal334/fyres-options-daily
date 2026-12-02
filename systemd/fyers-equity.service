@@ -1,0 +1,15 @@
+[Unit]
+Description=FYERS Equity Market Data Extraction (Indices + Stocks + Spot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/fyres_options
+ExecStart=/bin/bash /home/ubuntu/fyres_options/run_equity.sh
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

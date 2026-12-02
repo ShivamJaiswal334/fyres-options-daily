@@ -19,10 +19,10 @@ NSE_FO_HOLIDAYS = {
     date(2026, 9, 5): "Milad-un-Nabi (Prophet Mohammad Birthday)",
     date(2026, 9, 14): "Ganesh Chaturthi",  # BSE: Anant Chaturdashi
     date(2026, 10, 2): "Mahatma Gandhi Jayanti",
-    date(2026, 10, 21): "Dussehra",
+    date(2026, 10, 20): "Dussehra",
     date(2026, 11, 9): "Diwali (Laxmi Puja)",
     date(2026, 11, 10): "Diwali (Balipratipada)",
-    date(2026, 11, 30): "Guru Nanak Jayanti",
+    date(2026, 11, 24): "Guru Nanak Jayanti",
     date(2026, 12, 25): "Christmas",
 }
 

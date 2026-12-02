@@ -1,0 +1,10 @@
+[Unit]
+Description=Timer for FYERS Equity Extraction (16:30 IST / 11:00 UTC Mon-Fri)
+
+[Timer]
+# Equity market closes at 15:30 IST. Runs at 16:30 IST (11:00 UTC).
+OnCalendar=Mon..Fri *-*-* 11:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
