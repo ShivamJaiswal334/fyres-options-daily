@@ -159,7 +159,7 @@ nano .env
 2. **Weekly / Monthly (Whenever you choose):**
    - SSH into the VM:
      ```bash
-     ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74
+     ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00
      cd fyres_options && source .venv/bin/activate
      python merge_to_archive.py
      ```
@@ -168,7 +168,7 @@ nano .env
 3. **Pulling to Your Laptop:**
    - From your Mac terminal:
      ```bash
-     python3 download_from_oracle.py --host 129.154.240.74 --key ~/.ssh/oracle_vm.key --target archive
+     python3 download_from_oracle.py --host 000.000.000.00 --key ~/.ssh/oracle_vm.key --target archive
      ```
 
 
@@ -220,11 +220,11 @@ Here is every issue encountered during the real setup, why it happened in plain 
 ---
 
 ### 5. SSH `Permission denied (publickey)` Using `ubuntu@`
-* **What happened:** `ssh -i ~/.ssh/oracle_vm.key ubuntu@129.154.240.74` failed with `Permission denied`.
+* **What happened:** `ssh -i ~/.ssh/oracle_vm.key ubuntu000.000.000.00` failed with `Permission denied`.
 * **Why:** The VM was created with **Oracle Linux**, where the default username is **`opc`** (Oracle Public Cloud), not `ubuntu`.
 * **Exact Command That Fixed It:**
   ```bash
-  ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74
+  ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00
   ```
   *(Also updated `deploy_to_oracle.py`, `download_from_oracle.py`, and `systemd/setup_oracle_vm.sh` to automatically support `opc`).*
 
@@ -235,7 +235,7 @@ Here is every issue encountered during the real setup, why it happened in plain 
 * **Why:** Modern Macs use `python3` instead of `python`.
 * **Exact Command That Fixed It:**
   ```bash
-  python3 deploy_to_oracle.py --host 129.154.240.74 --key ~/.ssh/oracle_vm.key
+  python3 deploy_to_oracle.py --host 000.000.000.00 --key ~/.ssh/oracle_vm.key
   ```
 
 ---
@@ -291,16 +291,16 @@ python production_collector.py --dry-run
 
 ## 9. Copy-Paste Command Cheat Sheet (All Scenarios)
 
-All commands below use your exact Oracle VM IP (`129.154.240.74`), SSH key (`~/.ssh/oracle_vm.key`), and user (`opc`), so you can **copy and paste directly** into your Terminal.
+All commands below use your exact Oracle VM IP (`000.000.000.00`), SSH key (`~/.ssh/oracle_vm.key`), and user (`opc`), so you can **copy and paste directly** into your Terminal.
 
 ### A. Connect & Deploy (Run from your Mac)
 ```bash
 # 1. Log into your Oracle VM
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00
 
 # 2. Upload any updated code/config from Mac to Oracle VM (takes ~2s)
 cd "/Users/archanachauhan/Downloads/fyres_options_working copy"
-python3 deploy_to_oracle.py --host 129.154.240.74 --key ~/.ssh/oracle_vm.key
+python3 deploy_to_oracle.py --host 000.000.000.00 --key ~/.ssh/oracle_vm.key
 ```
 
 ---
@@ -308,16 +308,16 @@ python3 deploy_to_oracle.py --host 129.154.240.74 --key ~/.ssh/oracle_vm.key
 ### B. Check Saved Data & Row Counts (Run from your Mac — 1 line!)
 ```bash
 # 1. List all incoming daily folders and file sizes
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "ls -lhR ~/fyres_options/data/incoming/"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "ls -lhR ~/fyres_options/data/incoming/"
 
 # 2. List all merged yearly master archives
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "ls -lhR ~/fyres_options/archive/"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "ls -lhR ~/fyres_options/archive/"
 
 # 3. View your daily Audit Summary Table (Date, Status, Rows)
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "cat ~/fyres_options/archive/audit_calendar.csv"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "cat ~/fyres_options/archive/audit_calendar.csv"
 
 # 4. Check exact row counts & columns inside every incoming Parquet file
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 'cd ~/fyres_options && .venv/bin/python -c "import pandas as pd, glob; [print(f\"{f}: {len(pd.read_parquet(f)):,} rows ({len(pd.read_parquet(f).columns)} cols)\") for f in sorted(glob.glob(\"data/incoming/date=*/*/*.parquet\"))]"'
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 'cd ~/fyres_options && .venv/bin/python -c "import pandas as pd, glob; [print(f\"{f}: {len(pd.read_parquet(f)):,} rows ({len(pd.read_parquet(f).columns)} cols)\") for f in sorted(glob.glob(\"data/incoming/date=*/*/*.parquet\"))]"'
 ```
 
 ---
@@ -325,19 +325,19 @@ ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 'cd ~/fyres_options && .venv/bin/
 ### C. Check Timers & Watch Live Logs (Run from your Mac or inside VM)
 ```bash
 # 1. Check when the next automatic Equity & MCX runs will trigger
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "systemctl list-timers | grep fyers"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "systemctl list-timers | grep fyers"
 
 # 2. Check Equity service status
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "sudo systemctl status fyers-equity.service"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "sudo systemctl status fyers-equity.service"
 
 # 3. Watch live Equity extraction logs (press Ctrl+C to stop watching)
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "tail -f ~/fyres_options/logs/equity_systemd.log"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "tail -f ~/fyres_options/logs/equity_systemd.log"
 
 # 4. Watch live MCX extraction logs (press Ctrl+C to stop watching)
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "tail -f ~/fyres_options/logs/mcx_systemd.log"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "tail -f ~/fyres_options/logs/mcx_systemd.log"
 
 # 5. View the last 50 lines of detailed collector logs
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "tail -n 50 ~/fyres_options/logs/production_collector.log"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "tail -n 50 ~/fyres_options/logs/production_collector.log"
 ```
 
 ---
@@ -345,7 +345,7 @@ ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "tail -n 50 ~/fyres_options/logs/
 ### D. Run or Backfill Data Manually (Inside the VM)
 First, enter the VM and activate Python:
 ```bash
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00
 cd ~/fyres_options && source .venv/bin/activate
 ```
 
@@ -382,7 +382,7 @@ python check_gaps.py --from 2026-11-25 --fill
 
 ### E. Merge Daily Data into Yearly Master Archives (Inside the VM)
 ```bash
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00
 cd ~/fyres_options && source .venv/bin/activate
 
 # 1. Preview what will be merged (safe simulation, makes no changes)
@@ -399,21 +399,21 @@ python merge_to_archive.py
 cd "/Users/archanachauhan/Downloads/fyres_options_working copy"
 
 # 1. Download merged yearly Master Archives
-python3 download_from_oracle.py --host 129.154.240.74 --key ~/.ssh/oracle_vm.key --target archive
+python3 download_from_oracle.py --host 000.000.000.00 --key ~/.ssh/oracle_vm.key --target archive
 
 # 2. Download unmerged daily Incoming folders
-python3 download_from_oracle.py --host 129.154.240.74 --key ~/.ssh/oracle_vm.key --target incoming
+python3 download_from_oracle.py --host 000.000.000.00 --key ~/.ssh/oracle_vm.key --target incoming
 
 # 3. Download processed daily folders
-python3 download_from_oracle.py --host 129.154.240.74 --key ~/.ssh/oracle_vm.key --target processed
+python3 download_from_oracle.py --host 000.000.000.00 --key ~/.ssh/oracle_vm.key --target processed
 
 # 4. Upload a specific date folder from Mac to Oracle VM (e.g., if extracted locally)
 # Replace 2026-11-26 (and subfolder like indices/ or remove subfolder to sync whole date)
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "mkdir -p ~/fyres_options/data/incoming/date=2026-11-26/indices" && \
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "mkdir -p ~/fyres_options/data/incoming/date=2026-11-26/indices" && \
 rsync -avzP --exclude "*.zip" \
   -e "ssh -i ~/.ssh/oracle_vm.key" \
   "/Users/archanachauhan/Downloads/fyres_options_working copy/data/incoming/date=2026-11-26/indices/" \
-  opc@129.154.240.74:/home/opc/fyres_options/data/incoming/date=2026-11-26/indices/
+  opc000.000.000.00:/home/opc/fyres_options/data/incoming/date=2026-11-26/indices/
 ```
 
 ---
@@ -421,13 +421,13 @@ rsync -avzP --exclude "*.zip" \
 ### G. System Health, Auth & Telegram Tests
 ```bash
 # 1. Check VM Disk Space & RAM/Swap usage
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "df -h / && free -h"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "df -h / && free -h"
 
 # 2. Test automated FYERS TOTP login
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "cd ~/fyres_options && .venv/bin/python login.py"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "cd ~/fyres_options && .venv/bin/python login.py"
 
 # 3. Send a test notification to Telegram
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "cd ~/fyres_options && .venv/bin/python send_to_telegram.py"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "cd ~/fyres_options && .venv/bin/python send_to_telegram.py"
 ```
 
 
@@ -440,36 +440,36 @@ Whenever Telegram shows a warning (`⚠️ PARTIAL`, low candle count) or crash 
 ### 1. Flag: `⚠️ PARTIAL` or `⚠️ failed_contracts` or `🚨 FAILED`
 ```bash
 # Step A: Check the exact error recorded in the ingestion journal
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "tail -n 3 ~/fyres_options/archive/ingestion_journal.jsonl"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "tail -n 3 ~/fyres_options/archive/ingestion_journal.jsonl"
 
 # Step B: Show the last 30 ERROR / FAILED lines from the collector log
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "grep -E 'ERROR|FAILED|CRITICAL' ~/fyres_options/logs/production_collector.log | tail -n 30"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "grep -E 'ERROR|FAILED|CRITICAL' ~/fyres_options/logs/production_collector.log | tail -n 30"
 ```
 
 ### 2. Flag: `🚨 Equity/MCX Runner Failed` or `🚨 Pipeline Crashed`
 ```bash
 # Check Equity shell log
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "tail -n 40 ~/fyres_options/logs/equity_systemd.log"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "tail -n 40 ~/fyres_options/logs/equity_systemd.log"
 
 # Check MCX shell log
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "tail -n 40 ~/fyres_options/logs/mcx_systemd.log"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "tail -n 40 ~/fyres_options/logs/mcx_systemd.log"
 ```
 * **If it failed during `login.py`:** Check `.env` credentials (`FY_ID`, `PIN`, `TOTP_SECRET`, `APP_SECRET`) and test manually:
-  `ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "cd ~/fyres_options && .venv/bin/python login.py"`
+  `ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "cd ~/fyres_options && .venv/bin/python login.py"`
 
 ### 3. Flag: `⚠️ Candle Count Low` (e.g., `Nifty 50 Spot: 210/375`)
 * **Check if it was a half-day / Muhurat trading session** (if yes, ignore — data is complete).
 * **Otherwise, check for rate limits or failed contracts:**
   ```bash
-  ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "grep -E '429|FAILED' ~/fyres_options/logs/production_collector.log | tail -n 30"
+  ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "grep -E '429|FAILED' ~/fyres_options/logs/production_collector.log | tail -n 30"
   ```
 * **To repair/re-download only missing parts without wasting API quota (`--resume` skips finished files & resumes checkpoints):**
   ```bash
-  ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "cd ~/fyres_options && source .venv/bin/activate && python production_collector.py --date YYYY-MM-DD --resume"
+  ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "cd ~/fyres_options && source .venv/bin/activate && python production_collector.py --date YYYY-MM-DD --resume"
   ```
 
 ### 4. Flag: No Telegram Message Arrived After 17:45 IST (Equity) or 23:55 IST (MCX)
 ```bash
 # Check timer schedule and service status
-ssh -i ~/.ssh/oracle_vm.key opc@129.154.240.74 "systemctl list-timers | grep fyers; sudo systemctl status fyers-equity.service"
+ssh -i ~/.ssh/oracle_vm.key opc000.000.000.00 "systemctl list-timers | grep fyers; sudo systemctl status fyers-equity.service"
 ```
